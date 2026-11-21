@@ -32,6 +32,8 @@ permissions:
 
 jobs:
   watch:
+    # Skip quietly until the REPOS variable is configured.
+    if: ${{ vars.REPOS != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
