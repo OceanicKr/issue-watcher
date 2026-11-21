@@ -60,6 +60,8 @@ Set `WHATSAPP_PROVIDER` to one of these, or to several separated by commas (e.g.
 | **meta** | Free tier | 15+ min | Official Cloud API. Plain text only arrives within 24h of your last message to the bot. |
 
 ### Telegram (recommended)
+**Shortcut for GitHub Actions:** create the bot (steps 1–2 below), then run `python3 setup_telegram.py`. It asks for the token, finds your chat ID, saves the secrets and variables to the repo, and sends a test message.
+
 1. In Telegram, open **@BotFather**, send `/newbot`, and pick a name and a username ending in `bot`.
 2. BotFather replies with a token like `123456789:AAH...`. That's your `TELEGRAM_BOT_TOKEN`.
 3. Open your new bot (BotFather links to it) and press **Start**.

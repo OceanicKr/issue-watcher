@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(gh auth *)",
+      "Bash(git config *)",
+      "Bash(gh repo *)",
+      "Bash(git commit *)",
+      "Bash(gh api *)",
+      "Bash(gh workflow *)",
+      "Bash(python3 -c \"import yaml;yaml.safe_load\\(open\\('.github/workflows/watch.yml'\\)\\);print\\('yaml ok'\\)\")",
+      "Bash(git push *)",
+      "WebFetch(domain:www.callmebot.com)",
+      "Bash(python3 -I /tmp/claude-1000/-home-sagar-kumar-OpenSource/2a2c1a70-6bf5-43b5-b8ae-e9969fcac588/scratchpad/test_telegram.py)",
+      "Bash(WHATSAPP_PROVIDER=telegram python3 issue_watcher.py --test --env /dev/null)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(python3 issue_watcher.py --help)",
+      "Bash(gh variable *)",
+      "Bash(gh secret *)",
+      "Bash(python3 -I /tmp/claude-1000/-home-sagar-kumar-OpenSource/2a2c1a70-6bf5-43b5-b8ae-e9969fcac588/scratchpad/test_setup.py)",
+      "Bash(chmod +x setup_telegram.py)"
+    ]
+  }
+}
