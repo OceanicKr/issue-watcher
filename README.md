@@ -1,6 +1,6 @@
 # issue-watcher
 
-Get a WhatsApp message within about a minute of someone opening an issue on any GitHub repo you pick, so you can be first to fix it.
+Get a WhatsApp or Telegram message within about a minute of someone opening an issue on any GitHub repo you pick, so you can be first to fix it.
 
 - Pure Python 3 standard library, nothing to `pip install`
 - Works with **any public repo**, including ones you don't own. It polls the GitHub API, so you don't need webhooks or admin access.
@@ -48,15 +48,27 @@ python3 issue_watcher.py --test
 python3 issue_watcher.py
 ```
 
-## WhatsApp providers
+## Providers
+
+Set `WHATSAPP_PROVIDER` to one of these, or to several separated by commas (e.g. `telegram,callmebot`). With several, an alert counts as delivered if at least one of them gets it through.
 
 | Provider | Cost | Setup | Notes |
 |---|---|---|---|
-| **callmebot** | Free | 1 min | Best for personal alerts. Unofficial service. |
+| **telegram** | Free | 2 min | Instant and reliable, with no limits or expiry. Recommended. |
+| **callmebot** | Free | 1 min | WhatsApp. Unofficial; sometimes closed to new signups ("bot is full"). |
 | **twilio** | Free sandbox, then paid | 5 min | Reliable. The sandbox needs a re-join message every 72h. |
 | **meta** | Free tier | 15+ min | Official Cloud API. Plain text only arrives within 24h of your last message to the bot. |
 
-### CallMeBot (recommended to start)
+### Telegram (recommended)
+1. In Telegram, open **@BotFather**, send `/newbot`, and pick a name and a username ending in `bot`.
+2. BotFather replies with a token like `123456789:AAH...`. That's your `TELEGRAM_BOT_TOKEN`.
+3. Open your new bot (BotFather links to it) and press **Start**.
+4. Get your chat ID with either of these:
+   - Open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and copy the number after `"chat":{"id":`
+   - Or run `TELEGRAM_BOT_TOKEN=<TOKEN> python3 issue_watcher.py --telegram-chat-id`
+5. Set `WHATSAPP_PROVIDER=telegram`, `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+
+### CallMeBot
 1. Save **+34 644 51 95 23** in your phone contacts. (Check https://www.callmebot.com/blog/free-api-whatsapp-messages/ for the current number.)
 2. Send it the WhatsApp message `I allow callmebot to send me messages`.
 3. It replies with your API key. Put that in `.env`:
@@ -84,8 +96,8 @@ The workflow in [.github/workflows/watch.yml](.github/workflows/watch.yml) runs 
 
 1. Push this folder to a **public** GitHub repo. Actions minutes are unlimited for public repos. Your secrets stay hidden even in a public repo.
 2. In the repo, go to **Settings → Secrets and variables → Actions** and add:
-   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER`, and optionally `LABELS_ANY`
-   - **Secrets:** your provider's keys, e.g. `CALLMEBOT_PHONE` and `CALLMEBOT_APIKEY`
+   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER` (e.g. `telegram`), and optionally `LABELS_ANY`
+   - **Secrets:** your provider's keys, e.g. `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 3. Go to **Actions → Issue watcher → Run workflow**, tick *send test message*, and check that the message reaches your phone.
 
 You don't need a GitHub token, because the workflow uses the one built into Actions. The last-seen issue numbers are kept in the Actions cache between runs. The workflow also re-enables itself on each run, so GitHub doesn't switch it off after 60 days without activity.

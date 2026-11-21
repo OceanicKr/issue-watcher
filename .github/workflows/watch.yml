@@ -4,9 +4,11 @@
 # Setup (once):
 #   Settings -> Secrets and variables -> Actions
 #     Variables:  REPOS               e.g. owner/repo,other/repo
-#                 WHATSAPP_PROVIDER   callmebot | twilio | meta
+#                 WHATSAPP_PROVIDER   telegram | callmebot | twilio | meta
+#                                     (comma-separate to use several)
 #                 LABELS_ANY          (optional)
-#     Secrets:    CALLMEBOT_PHONE, CALLMEBOT_APIKEY   (or the twilio / meta ones)
+#     Secrets:    TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+#                 (or CALLMEBOT_PHONE, CALLMEBOT_APIKEY / the twilio / meta ones)
 #   Then Actions -> "Issue watcher" -> Run workflow -> tick "send test message".
 
 name: Issue watcher
@@ -53,6 +55,8 @@ jobs:
       META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
       META_PHONE_NUMBER_ID: ${{ secrets.META_PHONE_NUMBER_ID }}
       WHATSAPP_TO: ${{ secrets.WHATSAPP_TO }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
       - uses: actions/checkout@v4
 

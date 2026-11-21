@@ -171,8 +171,82 @@ class MetaSender(Sender):
              data=json.dumps(payload).encode())
 
 
+class TelegramSender(Sender):
+    """Telegram bot - free, instant, no expiry. Setup in README."""
+    max_len = 4096
+
+    def __init__(self):
+        self.token = env("TELEGRAM_BOT_TOKEN", required=True)
+        self.chat_id = env("TELEGRAM_CHAT_ID", required=True)
+
+    def _post(self, text: str, markdown: bool) -> None:
+        payload = {"chat_id": self.chat_id, "text": self.clip(text),
+                   "disable_web_page_preview": True}
+        if markdown:
+            payload["parse_mode"] = "Markdown"
+        http("POST", f"https://api.telegram.org/bot{self.token}/sendMessage",
+             headers={"Content-Type": "application/json"},
+             data=json.dumps(payload).encode())
+
+    def send(self, text: str) -> None:
+        try:
+            self._post(text, markdown=True)
+        except HTTPError as e:
+            # Issue titles with stray * _ ` [ break Markdown parsing -> send plain.
+            if e.status == 400 and "parse" in e.body.lower():
+                self._post(text, markdown=False)
+            else:
+                raise
+
+
+class MultiSender(Sender):
+    """Sends to several providers. Only fails if every one of them fails,
+    so a broken provider can't cause duplicates on the working ones."""
+
+    def __init__(self, senders: dict[str, Sender]):
+        self.senders = senders
+
+    def send(self, text: str) -> None:
+        errors = []
+        for name, s in self.senders.items():
+            try:
+                s.send(text)
+            except Exception as e:
+                log.error("%s send failed: %s", name, e)
+                errors.append(f"{name}: {e}")
+        if len(errors) == len(self.senders):
+            raise RuntimeError("all providers failed - " + "; ".join(errors))
+
+
 SENDERS = {"console": ConsoleSender, "callmebot": CallMeBotSender,
-           "twilio": TwilioSender, "meta": MetaSender}
+           "twilio": TwilioSender, "meta": MetaSender, "telegram": TelegramSender}
+
+
+def build_sender(spec: str) -> Sender:
+    names = [n.strip().lower() for n in spec.split(",") if n.strip()] or ["console"]
+    unknown = [n for n in names if n not in SENDERS]
+    if unknown:
+        sys.exit(f"Unknown provider(s) {', '.join(unknown)}; choose from: {', '.join(SENDERS)}")
+    if len(names) == 1:
+        return SENDERS[names[0]]()
+    return MultiSender({n: SENDERS[n]() for n in names})
+
+
+def print_telegram_chat_ids() -> None:
+    """Helper: after you message your bot, show the chat id(s) it has seen."""
+    token = env("TELEGRAM_BOT_TOKEN", required=True)
+    _, _, body = http("GET", f"https://api.telegram.org/bot{token}/getUpdates")
+    chats = {}
+    for upd in json.loads(body).get("result", []):
+        msg = upd.get("message") or upd.get("channel_post") or {}
+        chat = msg.get("chat")
+        if chat:
+            chats[chat["id"]] = chat.get("username") or chat.get("title") or chat.get("first_name")
+    if not chats:
+        print("No messages yet. Open your bot in Telegram, press Start (or send 'hi'), "
+              "then run this again.")
+    for cid, who in chats.items():
+        print(f"TELEGRAM_CHAT_ID={cid}    ({who})")
 
 
 # --------------------------------------------------------------------------- #
@@ -322,6 +396,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--once", action="store_true", help="check once and exit")
     ap.add_argument("--test", action="store_true", help="send a test message and exit")
+    ap.add_argument("--telegram-chat-id", action="store_true",
+                    help="print the chat id of whoever messaged your Telegram bot")
     ap.add_argument("--env", default=str(HERE / ".env"), help="path to .env file")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
@@ -330,10 +406,13 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
 
-    provider = env("WHATSAPP_PROVIDER", "console").lower()
-    if provider not in SENDERS:
-        sys.exit(f"WHATSAPP_PROVIDER must be one of: {', '.join(SENDERS)}")
-    sender = SENDERS[provider]()
+    if args.telegram_chat_id:
+        print_telegram_chat_ids()
+        return
+
+    # Comma-separated list, e.g. "telegram" or "telegram,callmebot".
+    provider = env("WHATSAPP_PROVIDER", "console")
+    sender = build_sender(provider)
 
     if args.test:
         sender.send("✅ issue-watcher is connected. You'll get new GitHub issues here.")
