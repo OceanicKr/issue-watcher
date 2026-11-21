@@ -1,0 +1,23 @@
+# systemd *user* service - keeps the watcher running in the background and
+# restarts it after crashes or reboots.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp issue-watcher.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now issue-watcher
+#   loginctl enable-linger $USER        # keep running when you're logged out
+#   journalctl --user -u issue-watcher -f   # watch the logs
+
+[Unit]
+Description=GitHub issue -> WhatsApp watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/OpenSource/issue_watcher.py
+WorkingDirectory=%h/OpenSource
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

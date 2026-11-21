@@ -1,0 +1,91 @@
+# Runs the issue watcher on GitHub's servers every 5 minutes, 24/7, for free
+# (Actions minutes are unlimited for PUBLIC repositories).
+#
+# Setup (once):
+#   Settings -> Secrets and variables -> Actions
+#     Variables:  REPOS               e.g. owner/repo,other/repo
+#                 WHATSAPP_PROVIDER   callmebot | twilio | meta
+#                 LABELS_ANY          (optional)
+#     Secrets:    CALLMEBOT_PHONE, CALLMEBOT_APIKEY   (or the twilio / meta ones)
+#   Then Actions -> "Issue watcher" -> Run workflow -> tick "send test message".
+
+name: Issue watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub's minimum; runs can start a few minutes late at busy times
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test WhatsApp message instead of checking"
+        type: boolean
+        default: false
+
+# Never let two runs overlap, or they could both alert on the same issue.
+concurrency:
+  group: issue-watcher
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # for the keep-alive step below
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # The built-in token can read public repos (1000 requests/hour); no PAT needed.
+      # Put a PAT in a WATCH_TOKEN secret if you watch private repos.
+      GITHUB_TOKEN: ${{ secrets.WATCH_TOKEN || github.token }}
+      REPOS: ${{ vars.REPOS }}
+      WHATSAPP_PROVIDER: ${{ vars.WHATSAPP_PROVIDER }}
+      LABELS_ANY: ${{ vars.LABELS_ANY }}
+      IGNORE_AUTHORS: ${{ vars.IGNORE_AUTHORS || 'dependabot[bot],renovate[bot]' }}
+      STATE_FILE: state/state.json
+      CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
+      CALLMEBOT_APIKEY: ${{ secrets.CALLMEBOT_APIKEY }}
+      TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TWILIO_WHATSAPP_FROM: ${{ secrets.TWILIO_WHATSAPP_FROM }}
+      META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+      META_PHONE_NUMBER_ID: ${{ secrets.META_PHONE_NUMBER_ID }}
+      WHATSAPP_TO: ${{ secrets.WHATSAPP_TO }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Send test message
+        if: ${{ inputs.test }}
+        run: python3 issue_watcher.py --test --env /dev/null
+
+      # state.json (last issue number seen per repo) survives between runs in the
+      # Actions cache. Each run saves a new entry; restore picks the newest.
+      - name: Restore state
+        if: ${{ !inputs.test }}
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}
+          restore-keys: watcher-state-
+
+      - name: Check for new issues
+        if: ${{ !inputs.test }}
+        run: |
+          mkdir -p state
+          python3 issue_watcher.py --once --env /dev/null
+
+      - name: Save state
+        if: ${{ !inputs.test && always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: watcher-state-${{ github.run_id }}
+
+      # GitHub switches off scheduled workflows in repos with no activity for
+      # 60 days. Re-enabling through the API resets that timer.
+      - name: Keep alive
+        if: ${{ !inputs.test }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/watch.yml/enable" --silent

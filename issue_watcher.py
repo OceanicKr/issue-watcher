@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""
+issue-watcher: get a WhatsApp message the moment a new issue is opened
+in any GitHub repo you choose.
+
+Pure Python standard library - no pip install needed.
+
+Usage:
+    python3 issue_watcher.py            # run forever, polling every POLL_INTERVAL seconds
+    python3 issue_watcher.py --once     # check once and exit (for cron)
+    python3 issue_watcher.py --test     # send a test WhatsApp message and exit
+
+Configuration lives in a .env file next to this script (see .env.example).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import logging
+import os
+import re
+import signal
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+USER_AGENT = "issue-watcher/1.0"
+log = logging.getLogger("issue-watcher")
+
+
+# --------------------------------------------------------------------------- #
+# Config
+# --------------------------------------------------------------------------- #
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader: KEY=VALUE lines, # comments, optional quotes.
+    Real environment variables win over the file."""
+    if not path.exists():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def env(name: str, default: str | None = None, required: bool = False) -> str:
+    # Empty counts as unset (CI passes missing secrets as empty strings).
+    value = os.environ.get(name) or default
+    if required and not value:
+        sys.exit(f"Missing required setting {name} (put it in .env)")
+    return value or ""
+
+
+def csv_env(name: str) -> list[str]:
+    return [x.strip() for x in env(name).split(",") if x.strip()]
+
+
+# --------------------------------------------------------------------------- #
+# HTTP helper
+# --------------------------------------------------------------------------- #
+
+class HTTPError(Exception):
+    def __init__(self, status: int, body: str, headers: dict):
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.status, self.body, self.headers = status, body, headers
+
+
+def http(method: str, url: str, *, headers: dict | None = None,
+         data: bytes | None = None, timeout: int = 20):
+    """Returns (status, headers, body_text). 304 is returned, not raised."""
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("User-Agent", USER_AGENT)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, dict(resp.headers), resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        if e.code == 304:
+            return 304, dict(e.headers), body
+        raise HTTPError(e.code, body, dict(e.headers)) from None
+
+
+# --------------------------------------------------------------------------- #
+# WhatsApp senders
+# --------------------------------------------------------------------------- #
+
+class Sender:
+    max_len = 4000
+
+    def send(self, text: str) -> None:
+        raise NotImplementedError
+
+    def clip(self, text: str) -> str:
+        return text if len(text) <= self.max_len else text[: self.max_len - 1] + "…"
+
+
+class ConsoleSender(Sender):
+    """Prints instead of sending - for trying things out."""
+    def send(self, text: str) -> None:
+        print("\n" + "=" * 60 + "\n" + text + "\n" + "=" * 60, flush=True)
+
+
+class CallMeBotSender(Sender):
+    """Free, personal-use WhatsApp API. Setup takes ~1 minute (see README)."""
+    max_len = 1500
+
+    def __init__(self):
+        self.phone = env("CALLMEBOT_PHONE", required=True)
+        self.apikey = env("CALLMEBOT_APIKEY", required=True)
+
+    def send(self, text: str) -> None:
+        qs = urllib.parse.urlencode(
+            {"phone": self.phone, "text": self.clip(text), "apikey": self.apikey})
+        status, _, body = http("GET", f"https://api.callmebot.com/whatsapp.php?{qs}")
+        # CallMeBot answers 200 even on some errors; check the body.
+        if status != 200 or "error" in body.lower()[:500]:
+            raise RuntimeError(f"CallMeBot failed ({status}): {body[:300]}")
+
+
+class TwilioSender(Sender):
+    """Twilio WhatsApp (sandbox works for personal use)."""
+    max_len = 1600
+
+    def __init__(self):
+        self.sid = env("TWILIO_ACCOUNT_SID", required=True)
+        self.token = env("TWILIO_AUTH_TOKEN", required=True)
+        self.from_ = env("TWILIO_WHATSAPP_FROM", "+14155238886")  # Twilio sandbox number
+        self.to = env("WHATSAPP_TO", required=True)
+
+    def send(self, text: str) -> None:
+        wa = lambda n: n if n.startswith("whatsapp:") else f"whatsapp:{n}"
+        data = urllib.parse.urlencode(
+            {"From": wa(self.from_), "To": wa(self.to), "Body": self.clip(text)}).encode()
+        auth = base64.b64encode(f"{self.sid}:{self.token}".encode()).decode()
+        http("POST", f"https://api.twilio.com/2010-04-01/Accounts/{self.sid}/Messages.json",
+             headers={"Authorization": f"Basic {auth}",
+                      "Content-Type": "application/x-www-form-urlencoded"},
+             data=data)
+
+
+class MetaSender(Sender):
+    """Official WhatsApp Cloud API (Meta). Free-form text only arrives inside the
+    24h window after you last messaged the business number - see README."""
+    max_len = 4000
+
+    def __init__(self):
+        self.token = env("META_ACCESS_TOKEN", required=True)
+        self.phone_id = env("META_PHONE_NUMBER_ID", required=True)
+        self.to = env("WHATSAPP_TO", required=True).lstrip("+")
+        self.version = env("META_API_VERSION", "v21.0")
+
+    def send(self, text: str) -> None:
+        payload = {"messaging_product": "whatsapp", "to": self.to, "type": "text",
+                   "text": {"body": self.clip(text), "preview_url": True}}
+        http("POST", f"https://graph.facebook.com/{self.version}/{self.phone_id}/messages",
+             headers={"Authorization": f"Bearer {self.token}",
+                      "Content-Type": "application/json"},
+             data=json.dumps(payload).encode())
+
+
+SENDERS = {"console": ConsoleSender, "callmebot": CallMeBotSender,
+           "twilio": TwilioSender, "meta": MetaSender}
+
+
+# --------------------------------------------------------------------------- #
+# GitHub polling
+# --------------------------------------------------------------------------- #
+
+class State:
+    """Remembers, per repo, the highest issue/PR number already handled and the
+    ETag of the last response (304 Not Modified replies don't use rate limit)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.data: dict = json.loads(path.read_text()) if path.exists() else {}
+
+    def repo(self, name: str) -> dict:
+        return self.data.setdefault(name.lower(), {})
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2))
+        tmp.replace(self.path)
+
+
+class Watcher:
+    def __init__(self, sender: Sender, state: State):
+        self.sender = sender
+        self.state = state
+        self.repos = csv_env("REPOS")
+        if not self.repos:
+            sys.exit("Set REPOS in .env, e.g. REPOS=owner/repo,other/repo")
+        self.token = env("GITHUB_TOKEN")
+        self.labels_any = {l.lower() for l in csv_env("LABELS_ANY")}
+        self.ignore_authors = {a.lower() for a in csv_env("IGNORE_AUTHORS")}
+        self.body_preview = int(env("BODY_PREVIEW_CHARS", "280"))
+        if not self.token:
+            log.warning("No GITHUB_TOKEN set: limited to 60 API calls/hour. "
+                        "Add a token for 5000/hour.")
+
+    def gh_headers(self, etag: str | None) -> dict:
+        h = {"Accept": "application/vnd.github+json",
+             "X-GitHub-Api-Version": "2022-11-28"}
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
+        if etag:
+            h["If-None-Match"] = etag
+        return h
+
+    def fetch_recent(self, repo: str, etag: str | None):
+        # The issues endpoint returns issues AND pull requests, newest first.
+        url = (f"https://api.github.com/repos/{repo}/issues"
+               "?state=all&sort=created&direction=desc&per_page=50")
+        status, headers, body = http("GET", url, headers=self.gh_headers(etag))
+        new_etag = headers.get("ETag") or headers.get("Etag")
+        if status == 304:
+            return None, etag
+        return json.loads(body), new_etag
+
+    def wanted(self, issue: dict) -> bool:
+        if "pull_request" in issue:
+            return False
+        author = (issue.get("user") or {}).get("login", "").lower()
+        if author in self.ignore_authors:
+            return False
+        if self.labels_any:
+            names = {l["name"].lower() for l in issue.get("labels", [])}
+            if not names & self.labels_any:
+                return False
+        return True
+
+    def format(self, repo: str, issue: dict) -> str:
+        labels = ", ".join(l["name"] for l in issue.get("labels", []))
+        body = re.sub(r"<!--.*?-->", " ", issue.get("body") or "", flags=re.S)  # template comments
+        body = re.sub(r"^\s*#+\s*", "", body, flags=re.M)                      # markdown headings
+        body = " ".join(body.split())
+        if len(body) > self.body_preview:
+            body = body[: self.body_preview] + "…"
+        lines = [
+            f"🐛 *New issue* in {repo}",
+            f"*#{issue['number']}: {issue['title']}*",
+            f"by @{issue['user']['login']}" + (f" · 🏷 {labels}" if labels else ""),
+        ]
+        if body:
+            lines += ["", body]
+        lines += ["", issue["html_url"],
+                  f"`gh issue view {issue['number']} -R {repo}`"]
+        return "\n".join(lines)
+
+    def check_repo(self, repo: str) -> None:
+        st = self.state.repo(repo)
+        items, etag = self.fetch_recent(repo, st.get("etag"))
+        if items is None:
+            log.debug("%s: no changes (304)", repo)
+            return
+
+        newest = max((i["number"] for i in items), default=0)
+        if "last_number" not in st:
+            # First time we see this repo: set a baseline, don't spam old issues.
+            st["last_number"] = newest
+            st["etag"] = etag
+            log.info("%s: baseline set at #%s - watching for anything newer", repo, newest)
+            return
+
+        last = st["last_number"]
+        fresh = sorted((i for i in items if i["number"] > last), key=lambda i: i["number"])
+        for item in fresh:
+            if self.wanted(item):
+                log.info("%s: new issue #%s %s", repo, item["number"], item["title"])
+                # If sending fails we raise before advancing last_number,
+                # so the issue is retried on the next poll.
+                self.sender.send(self.format(repo, item))
+            st["last_number"] = item["number"]
+            self.state.save()
+
+        # Only remember the ETag once everything in this response was handled,
+        # otherwise a failed send would be hidden behind a 304 forever.
+        st["etag"] = etag
+
+        if len(fresh) == len(items) and items:
+            log.warning("%s: more than %s new items since last check; "
+                        "some older ones may have been skipped", repo, len(items))
+
+    def check_all(self) -> None:
+        for repo in self.repos:
+            try:
+                self.check_repo(repo)
+            except HTTPError as e:
+                if e.status in (403, 429):
+                    reset = e.headers.get("X-RateLimit-Reset") or e.headers.get("x-ratelimit-reset")
+                    wait = e.headers.get("Retry-After")
+                    log.error("%s: rate limited (retry-after=%s, reset=%s). "
+                              "Add a GITHUB_TOKEN or raise POLL_INTERVAL.", repo, wait, reset)
+                elif e.status == 404:
+                    log.error("%s: not found (typo, or private repo without token access)", repo)
+                else:
+                    log.error("%s: GitHub error %s", repo, e)
+            except Exception as e:  # network blip, sender failure, etc.
+                log.error("%s: %s", repo, e)
+            finally:
+                self.state.save()
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--once", action="store_true", help="check once and exit")
+    ap.add_argument("--test", action="store_true", help="send a test message and exit")
+    ap.add_argument("--env", default=str(HERE / ".env"), help="path to .env file")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    load_dotenv(Path(args.env))
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+    provider = env("WHATSAPP_PROVIDER", "console").lower()
+    if provider not in SENDERS:
+        sys.exit(f"WHATSAPP_PROVIDER must be one of: {', '.join(SENDERS)}")
+    sender = SENDERS[provider]()
+
+    if args.test:
+        sender.send("✅ issue-watcher is connected. You'll get new GitHub issues here.")
+        log.info("Test message sent via %s", provider)
+        return
+
+    state = State(Path(env("STATE_FILE", str(HERE / "state.json"))))
+    watcher = Watcher(sender, state)
+    interval = max(10, int(env("POLL_INTERVAL", "60")))
+    if not watcher.token:
+        # Unauthenticated: 60 requests/hour total, and 304s still count.
+        floor = 65 * len(watcher.repos)
+        if interval < floor:
+            log.warning("Without a token, raising POLL_INTERVAL to %ss to stay under "
+                        "GitHub's 60 requests/hour limit", floor)
+            interval = floor
+
+    if args.once:
+        watcher.check_all()
+        return
+
+    stop = False
+    def _stop(*_):
+        nonlocal stop
+        stop = True
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    log.info("Watching %s via %s every %ss", ", ".join(watcher.repos), provider, interval)
+    while not stop:
+        watcher.check_all()
+        for _ in range(interval):
+            if stop:
+                break
+            time.sleep(1)
+    log.info("Stopped.")
+
+
+if __name__ == "__main__":
+    main()

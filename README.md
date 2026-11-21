@@ -1,0 +1,124 @@
+# issue-watcher
+
+Get a WhatsApp message within about a minute of someone opening an issue on any GitHub repo you pick, so you can be first to fix it.
+
+- Pure Python 3 standard library, nothing to `pip install`
+- Works with **any public repo**, including ones you don't own. It polls the GitHub API, so you don't need webhooks or admin access.
+- Uses ETags, so idle checks are cheap and don't use up your rate limit (with a token)
+- Doesn't spam you with old issues on first run: it records the current newest issue and only tells you about later ones
+- If a WhatsApp send fails, it tries again on the next check
+- Optional filters: only certain labels (`good first issue`, `bug`, …), and skipping bot authors
+
+Example message:
+
+```
+🐛 New issue in fastapi/fastapi
+#12345: Crash when using Depends with async generator
+by @someone · 🏷 bug
+
+Steps to reproduce: create an endpoint that …
+
+https://github.com/fastapi/fastapi/issues/12345
+gh issue view 12345 -R fastapi/fastapi
+```
+
+## Quick start
+
+```bash
+cp .env.example .env
+```
+
+1. Put the repos you want into `REPOS=` in `.env`.
+2. Add a GitHub token. If you use the `gh` CLI, run `gh auth token` and paste the output into `GITHUB_TOKEN=`.
+3. Try it with `WHATSAPP_PROVIDER=console` first (it prints messages to the terminal instead of sending them):
+
+```bash
+python3 issue_watcher.py --once -v
+```
+
+4. Set up a WhatsApp provider (below), then send a test message:
+
+```bash
+python3 issue_watcher.py --test
+```
+
+5. Run it for real:
+
+```bash
+python3 issue_watcher.py
+```
+
+## WhatsApp providers
+
+| Provider | Cost | Setup | Notes |
+|---|---|---|---|
+| **callmebot** | Free | 1 min | Best for personal alerts. Unofficial service. |
+| **twilio** | Free sandbox, then paid | 5 min | Reliable. The sandbox needs a re-join message every 72h. |
+| **meta** | Free tier | 15+ min | Official Cloud API. Plain text only arrives within 24h of your last message to the bot. |
+
+### CallMeBot (recommended to start)
+1. Save **+34 644 51 95 23** in your phone contacts. (Check https://www.callmebot.com/blog/free-api-whatsapp-messages/ for the current number.)
+2. Send it the WhatsApp message `I allow callmebot to send me messages`.
+3. It replies with your API key. Put that in `.env`:
+   ```
+   WHATSAPP_PROVIDER=callmebot
+   CALLMEBOT_PHONE=+91XXXXXXXXXX
+   CALLMEBOT_APIKEY=123456
+   ```
+
+### Twilio
+1. Create a free account and open **Messaging → Try it out → Send a WhatsApp message**.
+2. Send the `join <word>` code from your phone to the sandbox number.
+3. Fill in `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `WHATSAPP_TO`, and set `WHATSAPP_PROVIDER=twilio`.
+
+### Meta Cloud API
+1. Create an app at developers.facebook.com and add the WhatsApp product.
+2. Copy the temporary access token and the Phone number ID, and add your number as a recipient.
+3. Fill in `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID` and `WHATSAPP_TO`, and set `WHATSAPP_PROVIDER=meta`.
+4. Send the business number a message from your phone every day. This keeps the 24h window open so plain-text alerts arrive.
+
+## Run it 24/7 for free
+
+### Option A: GitHub Actions (no server, no credit card)
+The workflow in [.github/workflows/watch.yml](.github/workflows/watch.yml) runs the watcher on GitHub's servers every 5 minutes.
+
+1. Push this folder to a **public** GitHub repo. Actions minutes are unlimited for public repos. Your secrets stay hidden even in a public repo.
+2. In the repo, go to **Settings → Secrets and variables → Actions** and add:
+   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER`, and optionally `LABELS_ANY`
+   - **Secrets:** your provider's keys, e.g. `CALLMEBOT_PHONE` and `CALLMEBOT_APIKEY`
+3. Go to **Actions → Issue watcher → Run workflow**, tick *send test message*, and check that the message reaches your phone.
+
+You don't need a GitHub token, because the workflow uses the one built into Actions. The last-seen issue numbers are kept in the Actions cache between runs. The workflow also re-enables itself on each run, so GitHub doesn't switch it off after 60 days without activity.
+
+Trade-off: alerts arrive 5 to 15 minutes after an issue is opened, because GitHub's scheduler runs late at busy times.
+
+### Option B: Oracle Cloud Always Free VM (fastest alerts)
+Oracle's Always Free tier gives you a small Linux VM that runs permanently at no cost. Signup needs a card for identity verification; the free resources aren't charged. The smallest VM is plenty for this script. On the VM:
+
+```bash
+git clone <your repo> ~/OpenSource && cd ~/OpenSource && cp .env.example .env   # then edit .env
+```
+
+Then install the systemd service as described below. This gives you alerts within about 60 seconds.
+
+### systemd (any Linux machine you keep on)
+See the comments at the top of [issue-watcher.service](issue-watcher.service).
+
+**cron**, as an alternative (checks every minute):
+```
+* * * * * cd ~/OpenSource && /usr/bin/python3 issue_watcher.py --once >> watcher.log 2>&1
+```
+
+Your laptop has to be on for either one to work. For 24/7 alerts, use Option A or B above, or a Raspberry Pi / old phone running Termux.
+
+## Tips for getting your fix in first
+
+- Choose active repos where maintainers merge outside PRs. Look at recent merged PRs from non-members.
+- Use `LABELS_ANY=good first issue,help wanted,bug` so you only hear about issues that are open to contributors.
+- When the alert arrives, comment on the issue right away ("I'd like to work on this"), then open a draft PR fast.
+- Read each repo's `CONTRIBUTING.md` before your first PR, so you don't get bounced over style or CLA problems.
+
+## Files
+- `issue_watcher.py`: the watcher
+- `.env`: your settings (git-ignored)
+- `state.json`: the last issue number seen per repo (git-ignored). Delete a repo's entry to reset its baseline.
