@@ -368,6 +368,20 @@ class Watcher:
             log.warning("%s: more than %s new items since last check; "
                         "some older ones may have been skipped", repo, len(items))
 
+    def send_latest(self, n: int) -> None:
+        """Send the n most recently opened issues across all watched repos
+        (ignores and doesn't touch state) - handy to preview what alerts look like."""
+        found = []
+        for repo in self.repos:
+            try:
+                items, _ = self.fetch_recent(repo, None)
+                found += [(i["created_at"], repo, i) for i in items if self.wanted(i)]
+            except Exception as e:
+                log.error("%s: %s", repo, e)
+        for _, repo, issue in sorted(found, key=lambda t: t[0], reverse=True)[:n]:
+            self.sender.send(self.format(repo, issue))
+            log.info("Sent latest issue %s#%s", repo, issue["number"])
+
     def check_all(self) -> None:
         for repo in self.repos:
             try:
@@ -396,6 +410,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--once", action="store_true", help="check once and exit")
     ap.add_argument("--test", action="store_true", help="send a test message and exit")
+    ap.add_argument("--latest", type=int, metavar="N", default=0,
+                    help="send the N newest existing issues as a preview and exit")
     ap.add_argument("--telegram-chat-id", action="store_true",
                     help="print the chat id of whoever messaged your Telegram bot")
     ap.add_argument("--env", default=str(HERE / ".env"), help="path to .env file")
@@ -429,6 +445,10 @@ def main() -> None:
             log.warning("Without a token, raising POLL_INTERVAL to %ss to stay under "
                         "GitHub's 60 requests/hour limit", floor)
             interval = floor
+
+    if args.latest:
+        watcher.send_latest(args.latest)
+        return
 
     if args.once:
         watcher.check_all()

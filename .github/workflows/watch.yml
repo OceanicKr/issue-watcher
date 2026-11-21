@@ -22,6 +22,10 @@ on:
         description: "Send a test WhatsApp message instead of checking"
         type: boolean
         default: false
+      latest:
+        description: "Preview: send the N newest existing issues (0 = off)"
+        type: number
+        default: 0
 
 # Never let two runs overlap, or they could both alert on the same issue.
 concurrency:
@@ -64,10 +68,14 @@ jobs:
         if: ${{ inputs.test }}
         run: python3 issue_watcher.py --test --env /dev/null
 
+      - name: Send latest issues (preview)
+        if: ${{ inputs.latest > 0 }}
+        run: python3 issue_watcher.py --latest ${{ inputs.latest }} --env /dev/null
+
       # state.json (last issue number seen per repo) survives between runs in the
       # Actions cache. Each run saves a new entry; restore picks the newest.
       - name: Restore state
-        if: ${{ !inputs.test }}
+        if: ${{ !inputs.test && !(inputs.latest > 0) }}
         uses: actions/cache/restore@v4
         with:
           path: state
@@ -75,13 +83,13 @@ jobs:
           restore-keys: watcher-state-
 
       - name: Check for new issues
-        if: ${{ !inputs.test }}
+        if: ${{ !inputs.test && !(inputs.latest > 0) }}
         run: |
           mkdir -p state
           python3 issue_watcher.py --once --env /dev/null
 
       - name: Save state
-        if: ${{ !inputs.test && always() }}
+        if: ${{ always() && !inputs.test && !(inputs.latest > 0) }}
         uses: actions/cache/save@v4
         with:
           path: state
@@ -90,7 +98,7 @@ jobs:
       # GitHub switches off scheduled workflows in repos with no activity for
       # 60 days. Re-enabling through the API resets that timer.
       - name: Keep alive
-        if: ${{ !inputs.test }}
+        if: ${{ !inputs.test && !(inputs.latest > 0) }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
