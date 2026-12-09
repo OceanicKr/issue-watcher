@@ -98,7 +98,7 @@ The workflow in [.github/workflows/watch.yml](.github/workflows/watch.yml) runs 
 
 1. Push this folder to a **public** GitHub repo. Actions minutes are unlimited for public repos. Your secrets stay hidden even in a public repo.
 2. In the repo, go to **Settings → Secrets and variables → Actions** and add:
-   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER` (e.g. `telegram`), and optionally `LABELS_ANY`
+   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER` (e.g. `telegram`), and optionally `LABELS_ANY` and `KEYWORD_WATCH`
    - **Secrets:** your provider's keys, e.g. `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 3. Go to **Actions → Issue watcher → Run workflow**, tick *send test message*, and check that the message reaches your phone.
 
@@ -129,6 +129,14 @@ Your laptop has to be on for either one to work. For 24/7 alerts, use Option A o
 
 - Choose active repos where maintainers merge outside PRs. Look at recent merged PRs from non-members.
 - Use `LABELS_ANY=good first issue,help wanted,bug` so you only hear about issues that are open to contributors.
+- Use `KEYWORD_WATCH` for busy repos where you only care about certain issues. It alerts only when the
+  title contains one of the words, and the message starts with 🎯. For example, to hear when KubeEdge
+  posts LFX mentorship projects and when the first pre-task write-ups appear:
+  ```
+  KEYWORD_WATCH=cncf/mentoring:kubeedge|ianvs,kubeedge/ianvs:pre-task|pre-test|lfx|mentorship
+  ```
+  Matching ignores case, spaces, hyphens and underscores (`pre-task` matches `[PRE - Task 1]`).
+  `LABELS_ANY` doesn't apply to these repos. A repo can be in both `REPOS` and `KEYWORD_WATCH`.
 - When the alert arrives, comment on the issue right away ("I'd like to work on this"), then open a draft PR fast.
 - Read each repo's `CONTRIBUTING.md` before your first PR, so you don't get bounced over style or CLA problems.
 

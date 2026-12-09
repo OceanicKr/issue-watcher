@@ -66,6 +66,25 @@ def csv_env(name: str) -> list[str]:
     return [x.strip() for x in env(name).split(",") if x.strip()]
 
 
+def _squash(text: str) -> str:
+    """Lowercase and drop spaces, hyphens and underscores, so the keyword
+    "pretask" matches "PRE-TASK", "Pre Task" and "[PRE - Task 1]"."""
+    return re.sub(r"[\s_-]+", "", text.lower())
+
+
+def keyword_env(name: str) -> dict[str, list[str]]:
+    """Parse "owner/repo:word|other word,owner2/repo2:word" into
+    {"owner/repo": ["word", "other word"], ...}."""
+    watch: dict[str, list[str]] = {}
+    for item in csv_env(name):
+        repo, _, words = item.partition(":")
+        keywords = [w.strip() for w in words.split("|") if _squash(w)]
+        if "/" not in repo or not keywords:
+            sys.exit(f"Bad {name} entry {item!r}: expected owner/repo:word|word")
+        watch[repo.strip()] = keywords
+    return watch
+
+
 # --------------------------------------------------------------------------- #
 # HTTP helper
 # --------------------------------------------------------------------------- #
@@ -275,7 +294,9 @@ class Watcher:
         self.sender = sender
         self.state = state
         self.repos = csv_env("REPOS")
-        if not self.repos:
+        # Repos where only issues whose title contains a keyword are sent.
+        self.keyword_watch = keyword_env("KEYWORD_WATCH")
+        if not self.repos and not self.keyword_watch:
             sys.exit("Set REPOS in .env, e.g. REPOS=owner/repo,other/repo")
         self.token = env("GITHUB_TOKEN")
         self.labels_any = {l.lower() for l in csv_env("LABELS_ANY")}
@@ -304,27 +325,43 @@ class Watcher:
             return None, etag
         return json.loads(body), new_etag
 
-    def wanted(self, issue: dict) -> bool:
+    def targets(self) -> list[tuple[str, list[str] | None]]:
+        """(repo, keywords) pairs to check; keywords is None for REPOS entries."""
+        return ([(r, None) for r in self.repos]
+                + list(self.keyword_watch.items()))
+
+    @staticmethod
+    def matched_keyword(issue: dict, keywords: list[str]) -> str | None:
+        title = _squash(issue.get("title") or "")
+        return next((k for k in keywords if _squash(k) in title), None)
+
+    def wanted(self, issue: dict, keywords: list[str] | None = None) -> bool:
         if "pull_request" in issue:
             return False
         author = (issue.get("user") or {}).get("login", "").lower()
         if author in self.ignore_authors:
             return False
+        if keywords is not None:
+            # Keyword watches skip the label filter: these issues rarely have labels yet.
+            return self.matched_keyword(issue, keywords) is not None
         if self.labels_any:
             names = {l["name"].lower() for l in issue.get("labels", [])}
             if not names & self.labels_any:
                 return False
         return True
 
-    def format(self, repo: str, issue: dict) -> str:
+    def format(self, repo: str, issue: dict, keywords: list[str] | None = None) -> str:
         labels = ", ".join(l["name"] for l in issue.get("labels", []))
         body = re.sub(r"<!--.*?-->", " ", issue.get("body") or "", flags=re.S)  # template comments
         body = re.sub(r"^\s*#+\s*", "", body, flags=re.M)                      # markdown headings
         body = " ".join(body.split())
         if len(body) > self.body_preview:
             body = body[: self.body_preview] + "…"
+        header = f"🐛 *New issue* in {repo}"
+        if keywords is not None:
+            header = f"🎯 *Keyword match* ({self.matched_keyword(issue, keywords)}) in {repo}"
         lines = [
-            f"🐛 *New issue* in {repo}",
+            header,
             f"*#{issue['number']}: {issue['title']}*",
             f"by @{issue['user']['login']}" + (f" · 🏷 {labels}" if labels else ""),
         ]
@@ -334,8 +371,9 @@ class Watcher:
                   f"`gh issue view {issue['number']} -R {repo}`"]
         return "\n".join(lines)
 
-    def check_repo(self, repo: str) -> None:
-        st = self.state.repo(repo)
+    def check_repo(self, repo: str, keywords: list[str] | None = None) -> None:
+        # A keyword watch keeps its own state, so a repo can be in both lists.
+        st = self.state.repo(repo if keywords is None else f"{repo}#keywords")
         items, etag = self.fetch_recent(repo, st.get("etag"))
         if items is None:
             log.debug("%s: no changes (304)", repo)
@@ -352,11 +390,11 @@ class Watcher:
         last = st["last_number"]
         fresh = sorted((i for i in items if i["number"] > last), key=lambda i: i["number"])
         for item in fresh:
-            if self.wanted(item):
+            if self.wanted(item, keywords):
                 log.info("%s: new issue #%s %s", repo, item["number"], item["title"])
                 # If sending fails we raise before advancing last_number,
                 # so the issue is retried on the next poll.
-                self.sender.send(self.format(repo, item))
+                self.sender.send(self.format(repo, item, keywords))
             st["last_number"] = item["number"]
             self.state.save()
 
@@ -372,20 +410,21 @@ class Watcher:
         """Send the n most recently opened issues across all watched repos
         (ignores and doesn't touch state) - handy to preview what alerts look like."""
         found = []
-        for repo in self.repos:
+        for repo, keywords in self.targets():
             try:
                 items, _ = self.fetch_recent(repo, None)
-                found += [(i["created_at"], repo, i) for i in items if self.wanted(i)]
+                found += [(i["created_at"], repo, i, keywords)
+                          for i in items if self.wanted(i, keywords)]
             except Exception as e:
                 log.error("%s: %s", repo, e)
-        for _, repo, issue in sorted(found, key=lambda t: t[0], reverse=True)[:n]:
-            self.sender.send(self.format(repo, issue))
+        for _, repo, issue, keywords in sorted(found, key=lambda t: t[0], reverse=True)[:n]:
+            self.sender.send(self.format(repo, issue, keywords))
             log.info("Sent latest issue %s#%s", repo, issue["number"])
 
     def check_all(self) -> None:
-        for repo in self.repos:
+        for repo, keywords in self.targets():
             try:
-                self.check_repo(repo)
+                self.check_repo(repo, keywords)
             except HTTPError as e:
                 if e.status in (403, 429):
                     reset = e.headers.get("X-RateLimit-Reset") or e.headers.get("x-ratelimit-reset")
@@ -440,7 +479,7 @@ def main() -> None:
     interval = max(10, int(env("POLL_INTERVAL", "60")))
     if not watcher.token:
         # Unauthenticated: 60 requests/hour total, and 304s still count.
-        floor = 65 * len(watcher.repos)
+        floor = 65 * len(watcher.targets())
         if interval < floor:
             log.warning("Without a token, raising POLL_INTERVAL to %ss to stay under "
                         "GitHub's 60 requests/hour limit", floor)
@@ -461,7 +500,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
 
-    log.info("Watching %s via %s every %ss", ", ".join(watcher.repos), provider, interval)
+    log.info("Watching %s via %s every %ss",
+             ", ".join(r for r, _ in watcher.targets()), provider, interval)
     while not stop:
         watcher.check_all()
         for _ in range(interval):

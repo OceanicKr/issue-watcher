@@ -7,6 +7,8 @@
 #                 WHATSAPP_PROVIDER   telegram | callmebot | twilio | meta
 #                                     (comma-separate to use several)
 #                 LABELS_ANY          (optional)
+#                 KEYWORD_WATCH       (optional) owner/repo:word|word,... only
+#                                     alerts on issues whose title has a word
 #     Secrets:    TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 #                 (or CALLMEBOT_PHONE, CALLMEBOT_APIKEY / the twilio / meta ones)
 #   Then Actions -> "Issue watcher" -> Run workflow -> tick "send test message".
@@ -38,8 +40,8 @@ permissions:
 
 jobs:
   watch:
-    # Skip quietly until the REPOS variable is configured.
-    if: ${{ vars.REPOS != '' }}
+    # Skip quietly until REPOS or KEYWORD_WATCH is configured.
+    if: ${{ vars.REPOS != '' || vars.KEYWORD_WATCH != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -49,6 +51,7 @@ jobs:
       REPOS: ${{ vars.REPOS }}
       WHATSAPP_PROVIDER: ${{ vars.WHATSAPP_PROVIDER }}
       LABELS_ANY: ${{ vars.LABELS_ANY }}
+      KEYWORD_WATCH: ${{ vars.KEYWORD_WATCH }}
       IGNORE_AUTHORS: ${{ vars.IGNORE_AUTHORS || 'dependabot[bot],renovate[bot]' }}
       STATE_FILE: state/state.json
       CALLMEBOT_PHONE: ${{ secrets.CALLMEBOT_PHONE }}
