@@ -2,8 +2,10 @@
 # (Actions minutes are unlimited for PUBLIC repositories).
 #
 # Setup (once):
+#   List the repos to watch in repos.txt (change it through a pull request).
 #   Settings -> Secrets and variables -> Actions
-#     Variables:  REPOS               e.g. owner/repo,other/repo
+#     Variables:  REPOS               (optional) extra owner/repo,other/repo
+#                                     on top of repos.txt
 #                 WHATSAPP_PROVIDER   telegram | callmebot | twilio | meta
 #                                     (comma-separate to use several)
 #                 LABELS_ANY          (optional)
@@ -40,8 +42,9 @@ permissions:
 
 jobs:
   watch:
-    # Skip quietly until REPOS or KEYWORD_WATCH is configured.
-    if: ${{ vars.REPOS != '' || vars.KEYWORD_WATCH != '' }}
+    # Skip quietly until a notification provider is configured
+    # (the repos themselves come from repos.txt).
+    if: ${{ vars.WHATSAPP_PROVIDER != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:

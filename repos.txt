@@ -1,0 +1,37 @@
+# Repos to watch for new issues: one owner/repo per line, # starts a comment.
+# Edit this file in a pull request to change what the watcher looks at.
+# (The REPOS variable / .env setting still works and is merged with this list.)
+
+# ROS 2 core and tools
+ros2/rviz
+ros2/rclcpp
+ros-navigation/navigation2
+ros-controls/ros2_control
+ros-controls/ros2_controllers
+moveit/moveit2
+gazebosim/gz-sim
+
+# Drones and autopilots
+ArduPilot/ardupilot
+PX4/PX4-Autopilot
+
+# Simulation and learning
+google-deepmind/mujoco
+JdeRobot/RoboticsAcademy
+
+# Open-RMF (robot fleet management)
+open-rmf/rmf               # umbrella repo: releases, roadmap, discussions
+open-rmf/rmf_ros2          # core fleet adapters and task dispatch
+open-rmf/rmf_traffic       # traffic scheduling and negotiation (C++)
+open-rmf/rmf_task          # task planning
+open-rmf/rmf_demos         # demo worlds, an easy entry point
+open-rmf/rmf_simulation    # the Gazebo plugins
+open-rmf/rmf-web           # dashboard and API server (TypeScript/Python)
+
+# ROS Infrastructure
+ros-infrastructure/rosdep
+ros-infrastructure/bloom           # the release tool
+ros-infrastructure/ros_buildfarm
+ros-infrastructure/catkin_pkg
+ros-infrastructure/rosdistro       # the Python library
+ros-infrastructure/index.ros.org   # issues are turned off here, so this only alerts if they turn them on

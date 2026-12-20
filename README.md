@@ -28,7 +28,7 @@ gh issue view 12345 -R fastapi/fastapi
 cp .env.example .env
 ```
 
-1. Put the repos you want into `REPOS=` in `.env`.
+1. Put the repos you want into [`repos.txt`](repos.txt), one `owner/repo` per line (`#` starts a comment). Change this list through a pull request, so every addition is reviewed and kept in the history. To add a repo only on one machine, put it in `REPOS=` in `.env` instead; that list is added on top of `repos.txt`.
 2. Add a GitHub token. If you use the `gh` CLI, run `gh auth token` and paste the output into `GITHUB_TOKEN=`.
 3. Try it with `WHATSAPP_PROVIDER=console` first (it prints messages to the terminal instead of sending them):
 
@@ -98,7 +98,7 @@ The workflow in [.github/workflows/watch.yml](.github/workflows/watch.yml) runs 
 
 1. Push this folder to a **public** GitHub repo. Actions minutes are unlimited for public repos. Your secrets stay hidden even in a public repo.
 2. In the repo, go to **Settings → Secrets and variables → Actions** and add:
-   - **Variables:** `REPOS`, `WHATSAPP_PROVIDER` (e.g. `telegram`), and optionally `LABELS_ANY` and `KEYWORD_WATCH`
+   - **Variables:** `WHATSAPP_PROVIDER` (e.g. `telegram`), and optionally `REPOS` (extra repos on top of `repos.txt`), `LABELS_ANY` and `KEYWORD_WATCH`. The workflow stays idle until `WHATSAPP_PROVIDER` is set.
    - **Secrets:** your provider's keys, e.g. `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 3. Go to **Actions → Issue watcher → Run workflow**, tick *send test message*, and check that the message reaches your phone.
 
@@ -142,5 +142,6 @@ Your laptop has to be on for either one to work. For 24/7 alerts, use Option A o
 
 ## Files
 - `issue_watcher.py`: the watcher
+- `repos.txt`: the repos to watch, one per line
 - `.env`: your settings (git-ignored)
 - `state.json`: the last issue number seen per repo (git-ignored). Delete a repo's entry to reset its baseline.
