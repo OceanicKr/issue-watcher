@@ -66,6 +66,24 @@ def csv_env(name: str) -> list[str]:
     return [x.strip() for x in env(name).split(",") if x.strip()]
 
 
+def file_repos(path: Path) -> list[str]:
+    """Read owner/repo entries from a file: one per line (commas also work),
+    blank lines and # comments ignored. A missing file means no entries."""
+    if not path.exists():
+        return []
+    repos = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0]
+        for item in line.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if item.count("/") != 1:
+                sys.exit(f"Bad entry {item!r} in {path.name}: expected owner/repo")
+            repos.append(item)
+    return repos
+
+
 def _squash(text: str) -> str:
     """Lowercase and drop spaces, hyphens and underscores, so the keyword
     "pretask" matches "PRE-TASK", "Pre Task" and "[PRE - Task 1]"."""
@@ -293,11 +311,15 @@ class Watcher:
     def __init__(self, sender: Sender, state: State):
         self.sender = sender
         self.state = state
-        self.repos = csv_env("REPOS")
+        # repos.txt (versioned, edit it in a PR) plus REPOS from the environment.
+        # dict.fromkeys drops duplicates and keeps the order.
+        repos_file = Path(env("REPOS_FILE", str(HERE / "repos.txt")))
+        self.repos = list(dict.fromkeys(file_repos(repos_file) + csv_env("REPOS")))
         # Repos where only issues whose title contains a keyword are sent.
         self.keyword_watch = keyword_env("KEYWORD_WATCH")
         if not self.repos and not self.keyword_watch:
-            sys.exit("Set REPOS in .env, e.g. REPOS=owner/repo,other/repo")
+            sys.exit("Add repos to repos.txt (one owner/repo per line) "
+                     "or set REPOS in .env, e.g. REPOS=owner/repo,other/repo")
         self.token = env("GITHUB_TOKEN")
         self.labels_any = {l.lower() for l in csv_env("LABELS_ANY")}
         self.ignore_authors = {a.lower() for a in csv_env("IGNORE_AUTHORS")}
